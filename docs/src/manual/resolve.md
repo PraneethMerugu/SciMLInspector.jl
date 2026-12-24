@@ -1,0 +1,13 @@
+# Changing a finished run
+
+Sliders on a finished run solve it again. Every tunable parameter has a slider, and *Initial values* has one for each state. The run is solved while you drag if that takes under 0.1 s, otherwise when you let go; **Cancel** stops a slow solve.
+
+- The new run takes the place of the old one, which stays behind it as a faint curve. **Reset** goes back. **Keep as B** makes the edited run one of its own, to compare it with others or to edit it again. Kept runs are still there after the page is reloaded, until the cell or script runs again.
+- If a solve fails, the plots keep the last run that worked, and the sidebar says why.
+- The same from code: `SciMLInspector.plan_resolve` and `SciMLInspector.resolve_run`.
+- A solution stores its algorithm, but not the options and callbacks given to `solve`. Give them with `inspect(sol; solve_kwargs = (; reltol = 1e-8, callback = cb))`, or give a function: `inspect(sol; resolve = prob -> solve(prob, Tsit5(); reltol = 1e-8))`. Options that are part of the problem are kept.
+- Without them, the unchanged problem is solved once and compared with the run. If the two agree within 0.1% of the range of each component, the options are taken as assumed; otherwise the inspector asks for `solve_kwargs` and switches the sliders off. This check cannot see an option that made no difference in the original run, such as a callback that never fired or a `dtmax` that was not needed: the page keeps saying that the options are assumed. Options that you give are checked in the same way, and used in any case, with a warning when they do not give the run. Fixed step sizes, `saveat`, `save_idxs` and the seed are read off the run where that is possible.
+- Your problem and callbacks are not touched: every solve gets a private copy. If a callback changed `p` during the original solve, `sol.prob` holds the changed values, so pass a fresh problem: `inspect(prob, sol; solve_kwargs = ...)`. Do the same if `u0` is a function of the parameters, because a solution keeps only its numbers.
+- Stochastic runs use their seed again. An adaptive solver takes other steps for other parameters, and the noise changes with them; only a fixed step keeps it. Runs of jump problems need `inspect(jump_prob, sol; solve_kwargs = (; seed = ...))`, because the solution holds neither the jumps nor the seed.
+- ModelingToolkit models solve their initial values again. An initial value that the model itself determines cannot be set, and the message says so. `bounds` metadata sets the range offered for a parameter.
+- A solve can be stopped between accepted steps, not inside a slow right-hand side or a series of rejected steps.

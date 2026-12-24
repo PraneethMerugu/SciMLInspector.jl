@@ -1,0 +1,11 @@
+Manifest*.toml
+.julia/
+docs/build/
+scratch/
+*.png
+*.mp4
+*.log
+.DS_Store
+test/browser/node_modules/
+!assets/*.png
+docs/src/assets/screenshot.png

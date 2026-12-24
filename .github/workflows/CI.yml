@@ -1,0 +1,107 @@
+name: CI
+on:
+  push:
+    branches: [main]
+    tags: ["*"]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  # a newer push to a pull request stops the older run
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+permissions:
+  contents: read
+  actions: write      # to remove old caches
+
+jobs:
+  test:
+    name: Julia ${{ matrix.version }}, ${{ matrix.versions-of-packages }} packages, ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ["1"]
+        versions-of-packages: ["newest"]
+        group: ["unit", "qa"]
+        include:
+          - { version: "1.12", versions-of-packages: "newest", group: "unit" }
+          - { version: "1.12", versions-of-packages: "oldest", group: "unit" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.version }}
+      - uses: julia-actions/cache@v3
+      - if: matrix.versions-of-packages == 'oldest'
+        uses: julia-actions/julia-downgrade-compat@v2
+        with:
+          mode: alldeps
+          julia_version: ${{ matrix.version }}
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        with:
+          allow_reresolve: ${{ matrix.versions-of-packages == 'newest' }}
+          force_latest_compatible_version: false
+        env:
+          SCIML_INSPECTOR_TEST_GROUP: ${{ matrix.group }}
+
+  support:
+    name: Support table, ${{ matrix.cases }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        cases: ["solvers|options", "stiff|mtk", "problems|delay", "noise|jumps", "states", "callbacks"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1"
+      - uses: julia-actions/cache@v3
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        env:
+          SCIML_INSPECTOR_TEST_GROUP: support
+          SCIML_INSPECTOR_SUPPORT: ${{ matrix.cases }}
+
+  browser:
+    name: Browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1"
+      - uses: julia-actions/cache@v3
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - run: npm ci
+        working-directory: test/browser
+      - uses: julia-actions/julia-buildpkg@v1
+      - uses: julia-actions/julia-runtest@v1
+        env:
+          SCIML_INSPECTOR_TEST_GROUP: browser
+
+  docs:
+    name: Documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write     # pushes to the branch gh-pages
+      statuses: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: "1"
+      - uses: julia-actions/cache@v3
+      - uses: julia-actions/julia-docdeploy@v1
+        with:
+          install-package: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

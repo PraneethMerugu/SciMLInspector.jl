@@ -1,0 +1,9 @@
+{
+  "name": "sciml-inspector-browser-tests",
+  "private": true,
+  "description": "Headless Chromium WebGL verification for SciMLInspector.jl (driven from test/browser_tests.jl)",
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "1.66.1"
+  }
+}
