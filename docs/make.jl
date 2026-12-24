@@ -2,7 +2,7 @@
 using Documenter, SciMLInspector
 using CairoMakie: CairoMakie      # draws the pictures
 
-cp(joinpath(@__DIR__, "..", "assets", "screenshot.png"), joinpath(@__DIR__, "src", "assets", "screenshot.png"); force = true)
+cp(joinpath(@__DIR__, "..", "assets", "screenshot.png"), joinpath(mkpath(joinpath(@__DIR__, "src", "assets")), "screenshot.png"); force = true)
 
 makedocs(;
     sitename = "SciMLInspector.jl",

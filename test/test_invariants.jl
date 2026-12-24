@@ -47,6 +47,17 @@ using .TestModels
     CommonSolve.step!(q2.controller)
     @test SI.frame_count(q2.state.adapter) == 2
     foreach(close, (q2.controller, lv))
+
+    # a reloaded live page starts over without its forks, and names its first fork B again
+    rv = inspect(TestModels.lv_prob(), Tsit5())
+    for _ in 1:2
+        q = rv.build()
+        CommonSolve.step!(q.controller, 2)
+        @test SI.item_id(SI.fork!(q.controller)) === :B
+        close(q.controller)
+        SI.close_state!(q.state)
+    end
+    close(rv)
 end
 
 @testset "2. concrete RenderFrameBox payloads" begin

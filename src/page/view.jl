@@ -66,14 +66,16 @@ struct RunMaker
 end
 
 function build_parts(runs::RunMaker, opts::ViewOptions)
-    made = runs.make()
-    adapters = made isa AbstractVector ? made : [made]
+    run = runs.make()
+    adapters = run isa AbstractVector ? run : [run]
     saved = _saved(opts.memory.last)
     same = opts.memory.runs === runs
     opts.memory.runs = runs
     parts = saved === nothing ? nothing : try
         kept = same ? saved.kept : SolutionItem[]
-        _open_parts(adapters, opts, carry_over(saved.workspace, adapters, kept), saved.theme; kept, made = same ? saved.items_made : 0)
+        # a live run starts over without its forks, so the names start over too
+        made = same && !(first(adapters) isa IntegratorAdapter) ? saved.items_made : 0
+        _open_parts(adapters, opts, carry_over(saved.workspace, adapters, kept), saved.theme; kept, made)
     catch e
         e isa InterruptException && rethrow()
         @debug "the last arrangement does not fit this run" exception = (e, catch_backtrace())
