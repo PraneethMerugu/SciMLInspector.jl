@@ -167,7 +167,7 @@ end
 function _work!(r::Resolver, job)
     if job.checking
         _tell!(r, :checking)
-        b, compiling = _elsewhere(() -> baseline_check(r.adapter; job.signal))
+        b, running = _elsewhere(() -> baseline_check(r.adapter; job.signal))
         b === nothing && return _tell!(r, :cancelled, "stopped")
         av = resolve_availability(r.adapter)
         waiting = @lock r.guard begin
@@ -175,7 +175,7 @@ function _work!(r::Resolver, job)
             r.pending !== nothing
         end
         return _hand_over!(r) do
-            isfinite(b.duration) && b.status !== :timeout && _note_duration!(r, b.duration - compiling)
+            isfinite(b.duration) && b.status !== :timeout && _note_duration!(r, min(b.duration, running))
             r.availability[] = av
             waiting || _set_status!(r, av.ok ? :idle : :unavailable, av.reason)
         end
@@ -185,20 +185,20 @@ function _work!(r::Resolver, job)
     av.ok || return _tell!(r, :unavailable, av.reason)
     plan = plan_resolve(r.adapter, job.edits; r.parent)
     _tell!(r, :solving)
-    o, compiling = _elsewhere(() -> resolve_run(plan; job.signal))
+    o, running = _elsewhere(() -> resolve_run(plan; job.signal))
     # an outdated run is still worth showing while the newer one is on its way, an outdated failure is not
     outdated = @lock r.guard r.generation != job.generation
     outdated && o.status !== :done && return nothing
     return _hand_over!(r) do
-        o.status === :done && !isempty(plan.edits) && _note_duration!(r, o.duration - compiling)
+        o.status === :done && !isempty(plan.edits) && _note_duration!(r, min(o.duration, running))
         r.on_result(o)
         _set_status!(r, o.status, o.message)
     end
 end
 
-# `(result, seconds of compilation)`. Results still arrive on this task, so listeners never run on the thread of
-# the solver.
-_elsewhere(f) = (x = fetch(Threads.@spawn @timed f()); (x.value, x.compile_time))
+# `(result, seconds without compilation)`. Results still arrive on this task, so listeners never run on the thread of
+# the solver. The compilation counted here is that of the whole call, so it is taken from the time of the whole call.
+_elsewhere(f) = (x = fetch(Threads.@spawn @timed f()); (x.value, x.time - x.compile_time))
 
 function _hand_over!(f, r::Resolver)
     @lock r.lock begin

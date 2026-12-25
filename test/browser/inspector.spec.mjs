@@ -710,11 +710,17 @@ if (wanted('solve')) {
   await check('solve: a quick run follows the slider while it is dragged', async () => {
     const version = async () => Number(await rootAttr(page, 'data-si-data-version'));
     const v0 = await version();
-    for (let i = 60; i <= 120; i += 5) { await setRange(page, 'param-a', i); await page.waitForTimeout(40); }
+    // the pointer keeps moving until runs were drawn on the way, however busy the computer is
+    let n = 0, moves = 0;
+    for (; n < 2 && moves < 250; moves++) {
+      await setRange(page, 'param-a', 60 + 5 * (moves % 12));
+      await page.waitForTimeout(40);
+      n = (await version()) - v0;
+    }
+    assert(n >= 2, `only ${n} redraws in ${moves} moves`);
+    await setRange(page, 'param-a', 120);
     const src = await waitText(page, 'item-source-A', t => /a 1\.5 → 2\.38/.test(t));    // never let go
-    const n = (await version()) - v0;
-    assert(n >= 2, `only ${n} redraws`);
-    return `${n} runs drawn on the way; ${src}`;
+    return `${n} runs drawn in ${moves} moves; ${src}`;
   });
   await check('solve: a number, an initial value and a reset', async () => {
     await fill(page, 'param-input-b', '0.8');

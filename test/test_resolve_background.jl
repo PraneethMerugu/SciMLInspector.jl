@@ -100,20 +100,28 @@ end
         f(du, u, p, t) = (du[1] = -p[1] * u[1]; nothing)
         prob = ODEProblem(f, [1.0], (0.0, 1.0e9), [1.0])
         sol = solve(remake(prob; tspan = (0.0, 1.0)), Tsit5())
+        # the first solve of a session compiles, and still tells how long it took without that
+        quick = SI.Resolver(SI.SolutionAdapter(sol))
+        SI.request!(quick, [Symbol("p[1]") => 1.5])
+        wait(quick)
+        timed = quick.status[] === :done && quick.duration[] > 0
         a = SI.SolutionAdapter(sol; prob, resolving = SI.ResolveSettings((; save_everystep = false, maxiters = 10^10)))
         r = SI.Resolver(a)
         SI.request!(r, [Symbol("p[1]") => 1.5])
-        ticks = 0
-        t0 = time()
-        while time() - t0 < 3 || (ticks < 5 && time() - t0 < 40)
+        # counted from the first answer: what is compiled before it takes long on a slow machine
+        ticks, t0, began = 0, time(), 0.0
+        while ticks <= 20 && time() - t0 < 120
             sleep(0.01)
-            r.status[] in (:checking, :solving) && (global ticks += 1)
+            r.status[] in (:checking, :solving) || continue
+            global ticks += 1
+            ticks == 1 && (global began = time())
         end
+        waited = time() - began
         busy = SI.is_busy(r)
         SI.cancel!(r)
         t = @elapsed wait(r)
-        print("ticks=", ticks > 20, " busy=", busy, " stopped=", t < 1 && r.status[] === :cancelled)
+        print("timed=", timed, " ticks=", ticks > 20 && waited < 10, " busy=", busy, " stopped=", t < 1 && r.status[] === :cancelled)
     """
     cmd = `$(Base.julia_cmd()) --startup-file=no --threads=1,0 --project=$(dirname(Base.active_project())) -e $code`
-    @test read(cmd, String) == "ticks=true busy=true stopped=true"
+    @test read(cmd, String) == "timed=true ticks=true busy=true stopped=true"
 end
