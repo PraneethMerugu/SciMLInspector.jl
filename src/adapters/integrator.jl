@@ -67,6 +67,8 @@ mutable struct IntegratorAdapter <: AbstractRunAdapter
     init_kwargs::NamedTuple
     unknown_options::Vector{Symbol}  # of an integrator made by the caller
     restarted::Any  # `(; options, doubts)` when an edit made a new integrator, until it is logged
+    events_now::Vector{Int}     # callbacks that had an event at the current time
+    repeated::Vector{Float64}   # times at which one of them had another
     max_history::Int
     invariants::Vector{String}
     series_cache::Dict{SymbolDescriptor, Tuple{Int, Vector{Float64}}}
@@ -92,7 +94,7 @@ function _integrator_adapter(
     a = IntegratorAdapter(
         integ, storage, Float64[], Any[], Any[], StepCurve[], Int[], 0, _snapshot_p(integ.p), nothing, 0, nothing, nothing,
         catalog, any(d -> d.kind === :field, catalog), prob, alg, init_kwargs,
-        unknown, nothing, max_history, invariants, Dict{SymbolDescriptor, Tuple{Int, Vector{Float64}}}(),
+        unknown, nothing, Int[], Float64[], max_history, invariants, Dict{SymbolDescriptor, Tuple{Int, Vector{Float64}}}(),
         Dict{SymbolDescriptor, Tuple{Int, Vector{Vector{Float64}}}}()
     )
     record!(a)
@@ -101,12 +103,27 @@ function _integrator_adapter(
 end
 
 # Adapter of a fork: same model and settings, its own integrator and history.
-_fork_adapter(a::IntegratorAdapter, integ, init_kwargs, storage::RunStorage) = IntegratorAdapter(
-    integ; a.prob, a.alg, init_kwargs, a.max_history, a.invariants, a.catalog, storage
-)
+function _fork_adapter(a::IntegratorAdapter, integ, init_kwargs, storage::RunStorage)
+    f = IntegratorAdapter(integ; a.prob, a.alg, init_kwargs, a.max_history, a.invariants, a.catalog, storage)
+    append!(f.repeated, filter(t -> !_is_before(integ, Float64(integ.t), t), a.repeated))     # it starts from what they led to
+    return f
+end
 
-# One step of the solver, with what the run keeps in its task.
-_advance!(a::IntegratorAdapter) = isempty(a.storage) ? solver_call(advance!, a.integ) : with_storage(() -> solver_call(advance!, a.integ), a.storage)
+# One step of the solver, with what the run keeps in its task. Returns whether an event was found again in it.
+function _advance!(a::IntegratorAdapter)
+    t, before = a.integ.t, _last_event(a.integ)
+    isempty(a.storage) ? solver_call(advance!, a.integ) : with_storage(() -> solver_call(advance!, a.integ), a.storage)
+    now = _last_event(a.integ)
+    here = _same_moment(t, a.integ.t)
+    here || empty!(a.events_now)
+    now == 0 && return false
+    here && isempty(a.events_now) && before != 0 && push!(a.events_now, before)
+    again = now in a.events_now
+    again || push!(a.events_now, now)
+    (again && !any(s -> _same_moment(s, a.integ.t), a.repeated)) || return false
+    push!(a.repeated, Float64(a.integ.t))
+    return true
+end
 
 """
     record!(adapter)
@@ -159,6 +176,8 @@ function truncate_history!(a::IntegratorAdapter, n::Integer)
     n = clamp(n, 0, length(a.ts))
     foreach(v -> resize!(v, n), (a.ts, a.us, a.ps, a.steps, a.rejected))
     n == 0 && (a.trimmed = nothing)
+    empty!(a.events_now)
+    n == 0 ? empty!(a.repeated) : filter!(t -> !_is_before(a.integ, a.ts[end], t), a.repeated)
     a.epoch += 1
     return a
 end

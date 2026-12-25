@@ -90,6 +90,16 @@ function _event_mask(integ)
     return c !== nothing && hasproperty(c, :simultaneous_events) ? c.simultaneous_events : nothing
 end
 
+# Whether the solver tells which event the last step ended on, or cannot have events. These fields are not public: with a solver
+# that names them otherwise, a run started at an event could have that event once more.
+function _tells_events(integ)
+    events = filter(c -> c isa SciMLBase.AbstractContinuousCallback, _all_callbacks_of(integ))
+    isempty(events) && return true
+    any(c -> c isa SciMLBase.VectorContinuousCallback, events) && _event_mask(integ) === nothing && return false
+    return all(k -> hasproperty(integ, k), (:event_last_time, :vector_event_last_time, :last_event_error))
+end
+_untold_event(t) = "the solver does not tell whether an event took place at t = $(_fmt(t)): a run that starts there can have it once more"
+
 # Tell a new or restarted integrator that it starts at `mark`, or at no event.
 function _set_event!(integ, mark::Union{Nothing, EventMark})
     hasproperty(integ, :event_last_time) || return nothing
@@ -101,6 +111,15 @@ function _set_event!(integ, mark::Union{Nothing, EventMark})
     mask === nothing || length(mask) != length(mark.mask) || copyto!(mask, mark.mask)
     return nothing
 end
+
+# The number of the continuous callback whose event ended the last step, or 0.
+_last_event(integ) = hasproperty(integ, :event_last_time) ? Int(integ.event_last_time) : 0
+
+# Two times that differ by rounding only. Solvers can find an event a second time at such a distance (OrdinaryDiffEq.jl issue
+# 5497). In 354 runs with that defect it was at most 100 `eps`; in 846 right ones, events were at least 10^13 `eps` apart.
+_same_moment(s::Real, t::Real) = (T = float(promote_type(typeof(s), typeof(t))); abs(s - t) <= 1000 * eps(max(abs(T(s)), abs(T(t)))))
+_repeated_event(t) = "the solver found an event twice at t = $(_fmt(t)): the run may be wrong from there on. Vector conditions that reach zero " *
+    "together need the same scale (OrdinaryDiffEq.jl issue 5497)"
 
 # --- stops ---------------------------------------------------------------------------------
 

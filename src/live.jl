@@ -154,7 +154,7 @@ end
 
 Advance the active item by `n` internal integrator steps, recording every step. Stops early
 (deterministically, at the first step where it becomes true) when the watch expression fires,
-or when the integrator finishes.
+when the solver finds the same event again, or when the integrator finishes.
 """
 function CommonSolve.step!(ctrl::LiveController, n::Integer = ctrl.stride[])
     ctrl.closed[] && return ctrl
@@ -170,10 +170,10 @@ function CommonSolve.step!(ctrl::LiveController, n::Integer = ctrl.stride[])
             return nothing
         end
         ctrl.status[] in (:breakpoint, :error) && (ctrl.status[] = ctrl.running[] ? :running : :paused)
-        p_before, hit = a.p_snapshot, false
+        p_before, hit, again = a.p_snapshot, false, false
         try
             for _ in 1:n
-                _advance!(a)
+                again = _advance!(a)
                 record!(a)
                 a.trimmed === nothing || log_event!(it.provenance, HistoryTrimmed(a.trimmed))
                 if (hit = _watch_hit!(ctrl))
@@ -188,8 +188,13 @@ function CommonSolve.step!(ctrl::LiveController, n::Integer = ctrl.stride[])
                     failed && (ctrl.last_error[] = "Integration stopped: retcode $(Symbol(integ_retcode(integ)))")
                     break
                 end
+                again && break
             end
             ctrl.last_error[] == "" || ctrl.status[] === :error || (ctrl.last_error[] = "")
+            if again && ctrl.status[] !== :error
+                pause!(ctrl)
+                ctrl.last_error[] = uppercasefirst(_repeated_event(a.repeated[end]))
+            end
         catch e
             e isa InterruptException && rethrow()
             ctrl.running[] = false

@@ -203,6 +203,7 @@ function _continue_callbacks!(integ, point, storage::RunStorage; moved::Bool = t
         s for (is, s) in (
                 again => "a callback set itself up again $at, so what it does later (such as the times of a periodic one) can differ from the unbroken run",
                 lost => "a callback keeps data that could not be carried over $at",
+                (moved && !_tells_events(integ)) => _untold_event(integ.t),
             ) if is
     ]
     return (; doubts, stops)

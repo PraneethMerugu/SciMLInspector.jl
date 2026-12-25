@@ -256,12 +256,25 @@ function _invariant_items!(out, a::AbstractRunAdapter, frame::Integer)
     return out
 end
 
+# The first time at which a saved run had events that only rounding keeps apart, or `nothing`. An event saves its time twice. Several
+# callbacks may well act at exactly one time, so only a time that was saved very often counts by itself.
+function _repeated_in(ts::AbstractVector{<:Real})
+    last, saves = nothing, 1
+    for i in 2:length(ts)
+        saves = ts[i] == ts[i - 1] ? saves + 1 : 1
+        saves == 2 && last !== nothing && _same_moment(last, ts[i]) && return Float64(ts[i])
+        saves == 2 && (last = ts[i])
+        saves > 20 && return Float64(ts[i])
+    end
+    return nothing
+end
+
 """
     sciml_diagnostics(adapter, frame) -> Vector{DiagnosticItem}
 
 Built-in numerical health checks: return code (with hints for `DtLessThanMin`, `MaxIters`,
 `Unstable`), step rejection ratio (warns above 30%, with possible causes), RHS evaluation count,
-collapse of the step size after the start, NaN/Inf scan, times that plots cannot tell apart, and drift of declared invariants.
+collapse of the step size after the start, events that were found again, NaN/Inf scan, times that plots cannot tell apart, and drift of declared invariants.
 """
 function sciml_diagnostics(a::AbstractRunAdapter, frame::Integer)
     out = DiagnosticItem[]
@@ -280,6 +293,8 @@ function sciml_diagnostics(a::SolutionAdapter, frame::Integer)
     ts = a.sol.t
     span = abs(Float64(ts[end]) - Float64(ts[1]))
     dt = _collapsed_step(ts, span)
+    again = _repeated_in(ts)
+    again === nothing || push!(out, DiagnosticItem(:warn, "events", _repeated_event(again)))
     dt === nothing || push!(out, DiagnosticItem(:warn, "dt", "saved-step collapse: min Δt = $(_fmt(dt)) (span $(_fmt(span)))"))
     _time_axis_item!(out, ts)
     first_bad, nbad = _scan_nonfinite(a)
@@ -306,6 +321,7 @@ function sciml_diagnostics(a::IntegratorAdapter, frame::Integer)
     if isfinite(span) && span > 0 && 0 < dt < DT_COLLAPSE_RTOL * span && _largest_step(a.ts) > DT_COLLAPSE_DROP * dt
         push!(out, DiagnosticItem(:warn, "dt", "dt collapse: dt = $(_fmt(integ.dt)) ≪ span $(_fmt(span))"))
     end
+    isempty(a.repeated) || push!(out, DiagnosticItem(:warn, "events", _repeated_event(a.repeated[1])))
     _time_axis_item!(out, a.ts)
     if _finite_state(integ.u)
         push!(out, DiagnosticItem(:ok, "NaN/Inf", "current state finite"))

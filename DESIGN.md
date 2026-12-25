@@ -238,6 +238,12 @@ Rules for new hooks:
   state. The initialization of a ModelingToolkit model is not used for this: it would put the run back to its initial values.
 - A restart of a run at a later time does not set its callbacks up again. Their data and their schedules, which DiffEqCallbacks
   keeps in task-local storage, belong to the run: every run has its own storage, and every fork a copy.
+- A run that starts at an event is told so through fields of the integrator that are not public (`_set_event!`), and so is its
+  script: solvers have no public way, and `reinit!` only keeps the event of an integrator that is still at it. Where a solver lacks
+  the fields, the run is not *Exact*. There is a public replacement: wrap the condition of the callback that fired, so that its first
+  check is made `repeat_nudge` of a step later, as solvers do after their own events. `test/test_event_start.jl` checks that both
+  give the same numbers. It is not used, because it does not say which callback fired, and the callbacks of the user would have to
+  be exchanged at every start.
 - A script of a fork whose callbacks keep data solves the whole run from its beginning.
 - Correct or refused: a kind of run that would give other numbers than `solve` is refused with the reason. `test/test_support.jl`
   checks this for every row of `docs/src/support.md`.

@@ -121,6 +121,7 @@ mutable struct LiveBranchItem <: AbstractItem
                 "options of the integrator could not be read" * (a.unknown_options == [:other] ? "" : ": " * join(a.unknown_options, ", ")),
             ]
         _holds_parameters(a.integ) && push!(unknown, "a callback holds the parameters of the problem itself, and a script gives the problem new ones")
+        a.prob === nothing || _tells_events(a.integ) || a.integ.t == _inner_problem(a.prob).tspan[1] || push!(unknown, _untold_event(a.integ.t))
         return new(id, label, a, prov, start, start, unknown)
     end
 end

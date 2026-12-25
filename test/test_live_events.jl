@@ -80,6 +80,108 @@ end
     end
 end
 
+# A solver whose integrator keeps the last event in fields of other names.
+struct LeOtherNames <: SciMLBase.AbstractODEAlgorithm end
+struct LeOtherIntegrator{I} <: SciMLBase.AbstractODEIntegrator{LeOtherNames, true, Vector{Float64}, Float64}
+    inner::I
+end
+const LE_HIDDEN = (:event_last_time, :vector_event_last_time, :last_event_error, :callback_cache)
+le_inner(i) = getfield(i, :inner)
+Base.propertynames(i::LeOtherIntegrator) = filter(k -> !(k in LE_HIDDEN), propertynames(le_inner(i)))
+Base.getproperty(i::LeOtherIntegrator, k::Symbol) = k in LE_HIDDEN ? error("no field $k") : getproperty(le_inner(i), k)
+Base.setproperty!(i::LeOtherIntegrator, k::Symbol, x) = k in LE_HIDDEN ? error("no field $k") : setproperty!(le_inner(i), k, x)
+(i::LeOtherIntegrator)(args...; kw...) = le_inner(i)(args...; kw...)
+CommonSolve.init(prob::ODEProblem, ::LeOtherNames; kw...) = LeOtherIntegrator(init(prob, Tsit5(); kw...))
+CommonSolve.step!(i::LeOtherIntegrator) = step!(le_inner(i))
+SciMLBase.derivative_discontinuity!(i::LeOtherIntegrator, x::Bool) = SciMLBase.derivative_discontinuity!(le_inner(i), x)
+SciMLBase.add_tstop!(i::LeOtherIntegrator, t) = SciMLBase.add_tstop!(le_inner(i), t)
+
+@testset "a solver that does not tell its last event: not Exact" begin
+    halve = i -> (i.p[1] *= 0.5)
+    scalar = ContinuousCallback((u, t, i) -> u[1] - 1.0, halve)
+    vector = VectorContinuousCallback((out, u, t, i) -> (out[1] = u[1] - 1.0; nothing), (i, k) -> halve(i), 1)
+    for (callback, told) in ((scalar, false), (vector, false), (nothing, true), (DiscreteCallback((u, t, i) -> false, halve), true))
+        prob = ODEProblem((du, u, p, t) -> (du[1] = p[1] * u[1]; nothing), [0.1], (0.0, 6.0), [1.0]; callback)
+        v = inspect(prob, LeOtherNames())
+        ctrl = v.controller
+        says(c) = any(x -> occursin("does not tell whether an event", x), c.caveats)
+        @test !says(le_claim(v)) && le_claim(v).level === SI.Exact          # from its beginning, a script repeats it
+        SI.checkpoint!(ctrl)
+        while le_integ(ctrl).t < 3 && le_integ(ctrl).p[1] == 1
+            step!(ctrl, 1)
+        end
+        SI.fork!(ctrl)
+        @test says(le_claim(v)) == !told
+        @test (le_claim(v).level === SI.Exact) == told
+        SI.steer!(ctrl, :A)
+        SI.rewind!(ctrl)                                                    # to the start, where there was no event
+        @test !says(le_claim(v))
+        step!(ctrl, 2)
+        w = inspect(le_integ(ctrl))                                         # an integrator that is on its way
+        @test says(le_claim(w)) == !told
+        foreach(close, (v, w))
+    end
+    # the usual solvers do tell
+    for callback in (scalar, vector), alg in (Tsit5(), SOSRI())
+        prob = alg isa Tsit5 ? ODEProblem((du, u, p, t) -> (du .= u), [0.1], (0.0, 6.0)) : SDEProblem((du, u, p, t) -> (du .= u), (du, u, p, t) -> (du .= 0.1), [0.1], (0.0, 6.0))
+        @test SI._tells_events(init(prob, alg; callback))
+    end
+end
+
+# Conditions that reach zero together: with different scales, solvers find the event again (OrdinaryDiffEq.jl issue 5497). When a
+# solver does not do that any more, `defect` is `false` and only the absence of warnings is checked.
+@testset "events that are found again" begin
+    line!(du, u, p, t) = (du[1] = 1.0; nothing)
+    ball!(du, u, p, t) = (du[1] = u[2]; du[2] = -9.8; nothing)
+    bounce!(i, k...) = (i.u[2] *= -0.8; nothing)
+    both(level, s, affect!; kw...) = VectorContinuousCallback((out, u, t, i) -> (out[1] = u[1] - level; out[2] = s * (u[1] - level); nothing), affect!, 2; kw...)
+    right = SciMLBase.RightRootFind
+    says(a) = any(d -> d.label == "events" && d.level === :warn, SI.sciml_diagnostics(a, 1))
+    for (f!, u0, T, level, affect!, s, kw, hits) in (
+            (line!, [0.0], 1.0, 0.5, (i, k) -> nothing, 1, (;), 1), (line!, [0.0], 1.0, 0.5, (i, k) -> nothing, 10, (;), 1),
+            (line!, [0.0], 1.0, 0.5, (i, k) -> nothing, 100, (;), 1), (ball!, [1.0, 0.0], 3.2, 0.0, bounce!, 1, (; rootfind = right), 7),
+            (ball!, [1.0, 0.0], 3.2, 0.0, bounce!, 10, (; rootfind = right), 7), (ball!, [1.0, 0.0], 3.2, 0.0, bounce!, 10, (;), 7),
+        )
+        n = Ref(0)
+        counted!(i, k) = (n[] += 1; affect!(i, k))
+        prob = ODEProblem(f!, u0, (0.0, T); callback = both(level, s, counted!; kw...))
+        sol = solve(prob, Tsit5(); maxiters = 2000)
+        defect = n[] != hits
+        s == 1 && @test !defect
+        @test says(SI.SolutionAdapter(sol)) == defect
+        v = inspect(prob, Tsit5(); init_kwargs = (; maxiters = 2000))
+        ctrl = v.controller
+        step!(ctrl, 5000)
+        @test (ctrl.status[] === :paused) == defect
+        @test occursin("need the same scale", ctrl.last_error[]) == defect
+        @test says(SI.active_item(v.state).adapter) == defect
+        if defect
+            SI.fork!(ctrl)
+            @test says(SI.active_item(v.state).adapter)          # starts from what the event led to
+            SI.steer!(ctrl, :A)
+            told = length(SI.active_item(v.state).adapter.repeated)
+            step!(ctrl, 1)                                       # goes on when asked to, and says it once for each time
+            @test ctrl.last_error[] == "" || length(SI.active_item(v.state).adapter.repeated) > told
+            SI.restart!(ctrl)
+            @test !says(SI.active_item(v.state).adapter)
+        end
+        close(v)
+    end
+    # right runs with much going on at one time
+    drop = ODEProblem(ball!, [1.0, 0.0], (0.0, 5.0); callback = ContinuousCallback((u, t, i) -> u[1], bounce!))
+    doses = ODEProblem(line!, [0.0], (0.0, 1.0); callback = CallbackSet((DiscreteCallback((u, t, i) -> t == 0.5, i -> (i.u[1] += k)) for k in 1:5)..., ContinuousCallback((u, t, i) -> u[1] - 0.5, i -> nothing)), tstops = [0.5])
+    two = ODEProblem(line!, [0.0], (0.0, 1.0); callback = CallbackSet((ContinuousCallback((u, t, i) -> u[1] - x, i -> nothing) for x in (0.5, 0.5 + 1.0e-9))...))
+    for prob in (drop, doses, two)
+        @test !says(SI.SolutionAdapter(solve(prob, Tsit5())))
+        v = inspect(prob, Tsit5())
+        step!(v.controller, 5000)
+        @test v.controller.status[] === :finished && !says(SI.active_item(v.state).adapter)
+        close(v)
+    end
+    # neither the type of the time nor its direction matters
+    @test SI._same_moment(1.0f0, 1.0f0 + 1.0f-5) && !SI._same_moment(1.0, 1.0 + 1.0e-5) && SI._same_moment(-0.5, -0.5 - 1.0e-15)
+end
+
 @testset "the components of a vector event are kept" begin
     prob = ODEProblem(
         (du, u, p, t) -> (du .= -1; nothing), [1.0, 1.0, 1.7], (0.0, 5.0);
